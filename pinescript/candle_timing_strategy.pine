@@ -1,0 +1,104 @@
+//@version=6
+// Candle Timing: when inside a bigger candle is the best time to buy?
+// Use on a 1-minute chart (or any chart that divides evenly into the candle size).
+// Research only: long only, one contract, no alerts or webhooks.
+// Margin is off and capital is large on purpose, so a long test never runs out of money and stops early.
+strategy("Candle Timing (multi-timeframe)", overlay=true, default_qty_type=strategy.fixed, default_qty_value=1, initial_capital=1000000, margin_long=0, margin_short=0, commission_type=strategy.commission.cash_per_contract, commission_value=2.25, slippage=1)
+
+g1 = "Candle"
+candleTf = input.timeframe("60", "Candle size", group=g1, tooltip="60 = 1 hour, 15 = 15 minutes")
+prevIn   = input.string("Green", "Previous candle must be", options=["Any", "Green", "Red"], group=g1)
+g2 = "When to enter"
+mode     = input.string("At the first minute", "Entry", options=["At the first minute", "When the body starts"], group=g2, tooltip="When the body starts: price was at or below the candle's open and closes back above it, inside the minutes below.")
+fromMin  = input.int(0, "First minute", minval=0, group=g2)
+toMin    = input.int(45, "Last minute (body start only)", minval=0, group=g2)
+placeIn  = input.string("Any", "Price against the candle's open", options=["Any", "At or below", "Above"], group=g2, tooltip="Only for entry at the first minute, and only when that minute is after 0.")
+g3 = "Trend filter"
+useTrend = input.bool(false, "Only when the trend is up", group=g3)
+trendTf  = input.timeframe("240", "Trend timeframe", group=g3)
+emaLen   = input.int(20, "Trend EMA length", minval=2, group=g3)
+g4 = "Other"
+stopPts  = input.float(0, "Stop in points (0 = none)", minval=0, group=g4)
+showTab  = input.bool(true, "Show minute table", group=g4)
+
+barMin = timeframe.in_seconds() / 60
+N      = timeframe.in_seconds(candleTf) / 60
+if barstate.isfirst and (barMin * 3 > N or N % barMin != 0)
+    runtime.error("Use a smaller chart timeframe that divides evenly into the candle size, such as 1 minute.")
+
+// Last completed bar of the trend timeframe only, so it never looks ahead.
+trendUp = request.security(syminfo.tickerid, trendTf, close[1] > ta.ema(close, emaLen)[1], lookahead=barmerge.lookahead_on)
+
+start   = time(candleTf)
+isNew   = na(start[1]) or start != start[1]
+off     = (time - start) / 60000
+nextOff = off + barMin // an order sent now fills at the open of this minute
+
+var float cOpen = na
+var bool  prevGreen = false
+var bool  prevRed = false
+var bool  trendAtOpen = false
+var bool  entered = false
+if isNew
+    prevGreen := not na(cOpen) and close[1] > cOpen
+    prevRed   := not na(cOpen) and close[1] < cOpen
+    trendAtOpen := trendUp
+    cOpen   := open
+    entered := false
+
+prevFits(bool green, bool red) => prevIn == "Any" or (prevIn == "Green" and green) or (prevIn == "Red" and red)
+
+// Entry. For minute 0 the candle that is closing right now is the "previous" one.
+atOpen   = mode == "At the first minute" and fromMin == 0
+goOpen   = atOpen and nextOff == N and prevFits(close > cOpen, close < cOpen) and (not useTrend or trendUp)
+filters  = prevFits(prevGreen, prevRed) and (not useTrend or trendAtOpen)
+placeOk  = placeIn == "Any" or (placeIn == "At or below" and close <= cOpen) or (placeIn == "Above" and close > cOpen)
+goMinute = mode == "At the first minute" and fromMin > 0 and nextOff == fromMin and filters and placeOk
+goBody   = mode == "When the body starts" and nextOff >= fromMin and nextOff <= toMin and not isNew and close[1] <= cOpen and close > cOpen and filters
+canExit  = nextOff < N - barMin
+
+if goOpen or ((goMinute or goBody) and canExit and not entered)
+    strategy.entry("Long", strategy.long)
+    entered := true
+if stopPts > 0 and strategy.position_size > 0
+    strategy.exit("Stop", "Long", stop=strategy.position_avg_price - stopPts)
+
+// Exit at the open of the candle's last chart bar, or as soon as possible if the candle was cut short.
+if strategy.position_size > 0 and ((nextOff >= N - barMin and nextOff < N) or (isNew and time > strategy.opentrades.entry_time(strategy.opentrades - 1)))
+    strategy.close("Long", comment="Candle end")
+
+// Table: average result of buying at each minute and selling at the same exit, before costs.
+step = math.max(barMin, math.ceil(N / 12 / barMin) * barMin)
+R    = int(math.ceil((N - barMin) / step))
+var float[] px  = array.new_float(R, na)
+var float[] sum = array.new_float(R, 0.)
+var float[] win = array.new_float(R, 0.)
+var float[] cnt = array.new_float(R, 0.)
+if isNew
+    array.fill(px, na)
+if off % step == 0 and off / step < R
+    array.set(px, int(off / step), open)
+if off == N - barMin and filters
+    for i = 0 to R - 1
+        float p = array.get(px, i)
+        bool ok = placeIn == "Any" or i == 0 or (placeIn == "At or below" ? p <= cOpen : p > cOpen)
+        if not na(p) and ok
+            array.set(sum, i, array.get(sum, i) + open - p)
+            array.set(win, i, array.get(win, i) + (open > p ? 1 : 0))
+            array.set(cnt, i, array.get(cnt, i) + 1)
+
+if showTab and (barstate.islast or barstate.islastconfirmedhistory)
+    var table t = table.new(position.top_right, 4, 14, bgcolor=color.new(color.black, 10), border_width=1)
+    table.cell(t, 0, 0, "Buy at minute", text_color=color.white)
+    table.cell(t, 1, 0, "Avg points", text_color=color.white)
+    table.cell(t, 2, 0, "Win %", text_color=color.white)
+    table.cell(t, 3, 0, "Candles", text_color=color.white)
+    for i = 0 to R - 1
+        float n = array.get(cnt, i)
+        float a = n > 0 ? array.get(sum, i) / n : na
+        table.cell(t, 0, i + 1, str.tostring(i * step), text_color=color.white)
+        table.cell(t, 1, i + 1, str.tostring(a, "0.00"), text_color=a > 0 ? color.lime : color.red)
+        table.cell(t, 2, i + 1, str.tostring(100 * array.get(win, i) / n, "0.0"), text_color=color.white)
+        table.cell(t, 3, i + 1, str.tostring(n, "0"), text_color=color.white)
+
+plot(cOpen, "Candle open", color=color.new(color.orange, 30), style=plot.style_stepline)
