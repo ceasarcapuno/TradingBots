@@ -1,0 +1,234 @@
+//@version=6
+// Sweep and reclaim with trend filter, for NQ and MNQ on a 1-minute or 3-minute chart.
+// Signals always use 3-minute candles, so both charts give the same setups. Fills are finer on 1 minute.
+// Backtest results are in research/sweep_reclaim_results.md: no version tested made money after costs in both
+// 2025 and 2026. Use it for testing and paper trading.
+strategy("Sweep and Reclaim (trend filter)", overlay=true, initial_capital=50000, default_qty_type=strategy.fixed,
+     default_qty_value=1, commission_type=strategy.commission.cash_per_contract, commission_value=0.75, slippage=1,
+     backtest_fill_limits_assumption=1, margin_long=0, margin_short=0, max_lines_count=100)
+
+usePre    = input.bool(true, "Pre-open range (03:00-09:30)", group="Entries (New York time)")
+useAsia   = input.bool(true, "Asian range (18:00-03:00)", group="Entries (New York time)")
+usePrior  = input.bool(true, "Prior day high and low", group="Entries (New York time)")
+usePull   = input.bool(true, "Pullback to the 20-candle average", group="Entries (New York time)")
+trendMode = input.string("VWAP", "Trade only with the trend", options=["Off", "VWAP", "1-hour average", "VWAP and 1-hour"], group="Trend")
+exitMode  = input.string("All at 1R", "Exit", options=["All at 1R", "Half at 1R, rest at range"], group="Exit and risk")
+stopPad   = input.float(5, "Stop beyond the sweep (points)", minval=0, group="Exit and risk")
+maxRisk   = input.float(60, "Skip if the stop is wider than (points)", minval=1, group="Exit and risk")
+riskUsd   = input.float(300, "Risk per trade ($)", minval=1, group="Exit and risk")
+maxLosses = input.int(2, "Stop for the day after this many losses", minval=1, group="Exit and risk")
+orderMins = input.int(30, "Cancel the retest order after (minutes)", minval=3, group="Exit and risk")
+
+mult = timeframe.multiplier
+if not timeframe.isminutes or (mult != 1 and mult != 3)
+    runtime.error("Use a 1-minute or 3-minute chart")
+
+NY = "America/New_York"
+m = hour(time, NY) * 60 + minute(time, NY)
+halves = exitMode != "All at 1R"
+
+// Session ranges
+var float preH = na
+var float preL = na
+var float asH = na
+var float asL = na
+var float dayH = na
+var float dayL = na
+var float priH = na
+var float priL = na
+newDay = m >= 1080 and (m[1] < 1080 or na(m[1]))
+if newDay
+    priH := dayH
+    priL := dayL
+    asH := high
+    asL := low
+    preH := na
+    preL := na
+else if m >= 1080 or m < 180
+    asH := math.max(nz(asH, high), high)
+    asL := math.min(nz(asL, low), low)
+if m >= 180 and m < 570
+    preH := math.max(nz(preH, high), high)
+    preL := math.min(nz(preL, low), low)
+rth = m >= 570 and m < 960
+if rth
+    dayH := m[1] < 570 ? high : math.max(nz(dayH, high), high)
+    dayL := m[1] < 570 ? low : math.min(nz(dayL, low), low)
+
+// Trend: VWAP from 18:00, and the last completed 1-hour candle against its 20-period average
+var float pv = 0.
+var float vv = 0.
+if newDay
+    pv := 0.
+    vv := 0.
+pv += hlc3 * volume
+vv += volume
+vw = vv > 0 ? pv / vv : close
+[hc, he] = request.security(syminfo.tickerid, "60", [close[1], ta.ema(close, 20)[1]], lookahead=barmerge.lookahead_on)
+trendOk(int s, bool pull) =>
+    bool v = s * (close - vw) > 0
+    bool h = s * (hc - he) > 0
+    pull ? v and h : trendMode == "Off" ? true : trendMode == "VWAP" ? v : trendMode == "1-hour average" ? h : v and h
+
+// 3-minute candle
+var float ch = na
+var float cl = na
+first3 = mult == 3 or m % 3 == 0 or int(m / 3) != int(nz(m[1], -3) / 3)
+ch := first3 ? high : math.max(ch, high)
+cl := first3 ? low : math.min(cl, low)
+end3 = mult == 3 or m % 3 == 2
+at = int(m / 3) * 3
+var float ema = na
+if end3
+    ema := na(ema) ? close : ema + (close - ema) * 2 / 21
+var float[] hs = array.new_float(3, na)
+var float[] ls = array.new_float(3, na)
+if end3
+    array.shift(hs)
+    array.push(hs, ch)
+    array.shift(ls)
+    array.push(ls, cl)
+
+// Day state: losses are counted per position, not per half
+var int losses = 0
+var float npStart = 0.
+if newDay
+    losses := 0
+flat = strategy.position_size == 0
+if flat and (not flat[1] or strategy.closedtrades > strategy.closedtrades[1])
+    if strategy.netprofit < npStart
+        losses += 1
+if flat
+    npStart := strategy.netprofit
+
+// The order being worked or the open trade
+var int   side = 0
+var float entry = na
+var float stop = na
+var float t1 = na
+var float tgt = na
+var float qty = na
+var int   placed = 0
+var bool  be = false
+var int   since = 0
+
+// Best setup on this candle: later calls replace earlier ones
+var float[] ex = array.new_float(6, na)
+var int   sSide = 0
+var float sEntry = na
+var float sRisk = na
+var float sTgt = na
+var bool  sMkt = false
+sSide := 0
+
+consider(int s, float lvl, float ext, float target, bool mkt) =>
+    float risk = math.abs(lvl - ext) + stopPad
+    float t = mkt ? lvl + s * 2 * risk : target
+    risk <= maxRisk and s * (t - lvl) > risk and trendOk(s, mkt) ? risk : na
+
+// Returns the sweep's extreme when this candle closes back inside, else na
+sweep(int k, float lvl, int s) =>
+    float worst = s > 0 ? cl : ch
+    float done = na
+    if not na(lvl) and s * (worst - lvl) < 0
+        float e = array.get(ex, k)
+        e := na(e) ? worst : s > 0 ? math.min(e, worst) : math.max(e, worst)
+        array.set(ex, k, e)
+        if s * (close - lvl) > 0
+            done := e
+            array.set(ex, k, na)
+    else
+        array.set(ex, k, na)
+    done
+
+var int   pbSide = 0
+var float pbExt = na
+canTrade = rth and at >= 576 and at < 900 and losses < maxLosses and flat
+if not rth
+    array.fill(ex, na)
+    pbSide := 0
+else if end3
+    for k = 0 to 5
+        bool on = k < 2 ? usePre : k < 4 ? useAsia : usePrior
+        float lo = k < 2 ? preL : k < 4 ? asL : priL
+        float hi = k < 2 ? preH : k < 4 ? asH : priH
+        int s = k % 2 == 0 ? 1 : -1
+        float lvl = s > 0 ? lo : hi
+        float target = s > 0 ? hi : lo
+        float e = sweep(k, lvl, s)
+        if on and not na(e)
+            float r = consider(s, lvl, e, target, false)
+            if not na(r) and sSide == 0
+                sSide := s
+                sEntry := lvl
+                sRisk := r
+                sTgt := target
+                sMkt := false
+    int now = close >= ema ? 1 : -1
+    if pbSide != 0 and now != pbSide
+        float e = now > 0 ? math.min(pbExt, cl) : math.max(pbExt, ch)
+        float r = consider(now, close, e, na, true)
+        if usePull and not na(r) and sSide == 0
+            sSide := now
+            sEntry := close
+            sRisk := r
+            sTgt := close + now * 2 * r
+            sMkt := true
+        pbSide := 0
+    if pbSide == 0
+        pbSide := now
+        pbExt := now < 0 ? cl : ch
+    pbExt := now < 0 ? math.min(pbExt, cl) : math.max(pbExt, ch)
+
+// Cancel a retest order that expired or ran 1R without a fill
+if flat and side != 0 and placed > 0
+    if time_close - placed >= orderMins * 60000 or side * ((side > 0 ? high : low) - t1) >= 0 or m + mult >= 957
+        strategy.cancel_all()
+        side := 0
+
+if canTrade and sSide != 0
+    float q = math.floor(riskUsd / (sRisk * syminfo.pointvalue))
+    q := halves ? math.floor(q / 2) * 2 : q
+    if q >= (halves ? 2 : 1)
+        strategy.cancel_all()
+        side := sSide
+        entry := sEntry
+        stop := sEntry - sSide * sRisk
+        t1 := sEntry + sSide * sRisk
+        tgt := sTgt
+        qty := q
+        placed := time_close
+        be := false
+        since := 0
+        strategy.entry("E", side > 0 ? strategy.long : strategy.short, qty=q, limit=sMkt ? na : entry, comment=sMkt ? "Pullback" : "Reclaim")
+
+// Break-even for the second half: a 3-minute swing beyond entry after the first exit
+if not flat and halves and math.abs(strategy.position_size) < qty and end3
+    since += 1
+    if since >= 3 and not be
+        float a = side > 0 ? array.get(ls, 0) : -array.get(hs, 0)
+        float b = side > 0 ? array.get(ls, 1) : -array.get(hs, 1)
+        float c = side > 0 ? array.get(ls, 2) : -array.get(hs, 2)
+        if b < a and b < c and b > side * entry
+            be := true
+            stop := entry
+
+if side != 0
+    if halves
+        strategy.exit("Half", "E", qty=qty / 2, limit=t1, stop=stop, comment_profit="1R", comment_loss="Stop")
+        strategy.exit("Rest", "E", qty=qty / 2, limit=tgt, stop=stop, comment_profit="Target", comment_loss=be ? "Break-even" : "Stop")
+    else
+        strategy.exit("All", "E", limit=t1, stop=stop, comment_profit="1R", comment_loss="Stop")
+if not flat and m + mult >= 957 and rth
+    strategy.close_all(comment="End of day")
+
+show = rth
+plot(show and usePre ? preH : na, "Pre-open high", color=color.teal, style=plot.style_linebr)
+plot(show and usePre ? preL : na, "Pre-open low", color=color.teal, style=plot.style_linebr)
+plot(show and useAsia ? asH : na, "Asian high", color=color.purple, style=plot.style_linebr)
+plot(show and useAsia ? asL : na, "Asian low", color=color.purple, style=plot.style_linebr)
+plot(show and usePrior ? priH : na, "Prior day high", color=color.gray, style=plot.style_linebr)
+plot(show and usePrior ? priL : na, "Prior day low", color=color.gray, style=plot.style_linebr)
+plot(vw, "VWAP", color=color.orange)
+plot(not flat ? stop : na, "Stop", color=color.red, style=plot.style_linebr)
+plot(not flat ? t1 : na, "1R", color=color.green, style=plot.style_linebr)
