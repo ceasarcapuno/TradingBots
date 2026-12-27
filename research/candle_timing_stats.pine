@@ -1,0 +1,206 @@
+//@version=6
+// Candle timing statistics. Research helper, not a trading strategy.
+// Runs on a 1-minute chart, measures every completed candle of size "Candle", then prints the
+// totals as the comments of dummy trades after "Emit from" (that is the only text a Deep Backtest returns).
+strategy("Candle timing stats", default_qty_type=strategy.fixed, default_qty_value=1, initial_capital=10000000)
+
+candleTf = input.timeframe("60", "Candle")
+trendTf  = input.timeframe("240", "Trend timeframe")
+emaLen   = input.int(20, "Trend EMA length")
+grid     = input.int(5, "Minutes between rows")
+split    = input.int(30, "First part ends at minute")
+emitFrom = input.int(0, "Emit from (unix seconds)")
+
+N     = int(timeframe.in_seconds(candleTf) / 60)
+G     = int(math.ceil(N / grid))
+CONDS = 4 // 0 all, 1 previous green, 2 previous green + trend up, 3 previous red
+
+// Trend uses only the last completed bar of the trend timeframe.
+trendUp = request.security(syminfo.tickerid, trendTf, close[1] > ta.ema(close, emaLen)[1], lookahead=barmerge.lookahead_on)
+
+start = time(candleTf)
+isNew = na(start[1]) or start != start[1]
+off   = int((time - start) / 60000)
+
+var float[] path = array.new_float(N + 1, na)
+var int   bars   = 0
+var int   lastOff = -1
+var bool  okStart = false
+var bool  c1 = false
+var bool  c2 = false
+var bool  c3 = false
+
+mk() => array.new_float(CONDS * G, 0.)
+var float[] n_   = array.new_float(CONDS, 0.)
+var float[] gr   = array.new_float(CONDS, 0.)
+var float[] pat  = array.new_float(CONDS, 0.) // green, first part flat or down
+var float[] patS = array.new_float(CONDS, 0.) // same, minutes shuffled
+var float[] late = array.new_float(CONDS, 0.) // green, second part bigger than first
+var float[] lateS = array.new_float(CONDS, 0.)
+var float[] fd   = array.new_float(CONDS, 0.) // first part flat or down (known at the split)
+var float[] sR = mk()
+var float[] qR = mk()
+var float[] wR = mk()
+var float[] sD = mk()
+var float[] qD = mk()
+var float[] nB = mk()
+var float[] sB = mk()
+var float[] qB = mk()
+var float[] sA = mk()
+var float[] qA = mk()
+var float[] mv = mk()
+var float[] bs  = mk() // minute the body starts, green candles
+var float[] bsS = mk()
+var float[] lo  = mk() // minute of the low, green candles
+var float[] loS = mk()
+
+add(float[] a, int i, float v) => array.set(a, i, array.get(a, i) + v)
+
+// [last minute at or below the open, minute of the low]
+scan(float[] p) =>
+    int last = 0
+    int lowAt = 0
+    float p0 = array.get(p, 0)
+    float m = p0
+    for k = 1 to N - 1
+        float v = array.get(p, k)
+        if v <= p0
+            last := k
+        if v < m
+            m := v
+            lowAt := k
+    [last, lowAt]
+
+if isNew
+    if okStart and lastOff == N - 1 and bars >= 0.9 * N and time < emitFrom * 1000.
+        float p0 = array.get(path, 0)
+        float pN = array.get(path, N)
+        float x  = array.get(path, N - 1)
+        bool green = pN > p0
+        float ph = array.get(path, split)
+        // Null model: the same minute moves of the same candle in random order.
+        float[] sh = array.copy(path)
+        float[] d  = array.new_float(N)
+        for k = 0 to N - 1
+            array.set(d, k, array.get(path, k + 1) - array.get(path, k))
+        for k = N - 1 to 1
+            int j = math.min(k, int(math.random(0, k + 1, 7)))
+            float t = array.get(d, k)
+            array.set(d, k, array.get(d, j))
+            array.set(d, j, t)
+        for k = 0 to N - 1
+            array.set(sh, k + 1, array.get(sh, k) + array.get(d, k))
+        float phS = array.get(sh, split)
+        [b1, l1] = scan(path)
+        [b2, l2] = scan(sh)
+        for c = 0 to CONDS - 1
+            bool on = c == 0 ? true : c == 1 ? c1 : c == 2 ? c2 : c3
+            if on
+                add(n_, c, 1)
+                if ph <= p0
+                    add(fd, c, 1)
+                if green
+                    add(gr, c, 1)
+                    if ph <= p0
+                        add(pat, c, 1)
+                    if phS <= p0
+                        add(patS, c, 1)
+                    if pN - ph > ph - p0
+                        add(late, c, 1)
+                    if pN - phS > phS - p0
+                        add(lateS, c, 1)
+                    add(bs, c * G + int(b1 / grid), 1)
+                    add(bsS, c * G + int(b2 / grid), 1)
+                    add(lo, c * G + int(l1 / grid), 1)
+                    add(loS, c * G + int(l2 / grid), 1)
+                for g = 0 to G - 1
+                    int k = g * grid
+                    int i = c * G + g
+                    float pk = array.get(path, k)
+                    float r = (x / pk - 1) * 10000
+                    float dd = (pk / p0 - 1) * 10000
+                    add(sR, i, r)
+                    add(qR, i, r * r)
+                    if r > 0
+                        add(wR, i, 1)
+                    add(sD, i, dd)
+                    add(qD, i, dd * dd)
+                    add(mv, i, math.abs(array.get(path, math.min(N, k + grid)) / pk - 1) * 10000)
+                    if pk <= p0
+                        add(nB, i, 1)
+                        add(sB, i, r)
+                        add(qB, i, r * r)
+                    else
+                        add(sA, i, r)
+                        add(qA, i, r * r)
+    // Conditions known at the first tick of the new candle.
+    bool prevOk = bars > 0
+    float po = array.get(path, 0)
+    c1 := prevOk and close[1] > po
+    c2 := c1 and trendUp
+    c3 := prevOk and close[1] < po
+    okStart := off == 0
+    bars := 0
+    lastOff := -1
+
+if off < N
+    // Carry the last price over minutes without trades.
+    if off > lastOff + 1 and lastOff >= 0
+        for k = lastOff + 1 to off - 1
+            array.set(path, k, close[1])
+    if lastOff < 0
+        array.set(path, 0, open)
+    array.set(path, off, open)
+    array.set(path, off + 1, close)
+    bars += 1
+    lastOff := off
+
+f(float v, string p) => str.tostring(v, p)
+tst(float s, float q, float n) =>
+    float m = s / n
+    float sd = math.sqrt(math.max(q / n - m * m, 1e-12))
+    m / (sd / math.sqrt(n))
+
+// TradingView cuts a trade comment at 64 characters, so every line stays short.
+// A line: condition:minute | avg to exit bps, t, win% | drift since open bps, t | at/below open bps, t | above open bps, t
+rowA(int c, int g) =>
+    int i = c * G + g
+    float n = array.get(n_, c)
+    float b = array.get(nB, i)
+    float a = n - b
+    str.tostring(c) + ":" + str.tostring(g * grid) + "|" + f(array.get(sR, i) / n, "0.00") + "," + f(tst(array.get(sR, i), array.get(qR, i), n), "0.0") + "," + f(100 * array.get(wR, i) / n, "0.0") + "|" + f(array.get(sD, i) / n, "0.00") + "," + f(g == 0 ? 0 : tst(array.get(sD, i), array.get(qD, i), n), "0.0") + "|" + f(array.get(sB, i) / b, "0.00") + "," + f(tst(array.get(sB, i), array.get(qB, i), b), "0.0") + "|" + (a > 0 ? f(array.get(sA, i) / a, "0.00") + "," + f(tst(array.get(sA, i), array.get(qA, i), a), "0.0") : "-")
+
+// B line: condition:minute | avg absolute move bps | body start % real,shuffled | low % real,shuffled (green candles)
+rowB(int c, int g) =>
+    int i = c * G + g
+    float w = array.get(gr, c)
+    str.tostring(c) + ":" + str.tostring(g * grid) + " B|" + f(array.get(mv, i) / array.get(n_, c), "0.0") + "|" + f(100 * array.get(bs, i) / w, "0.0") + "," + f(100 * array.get(bsS, i) / w, "0.0") + "|" + f(100 * array.get(lo, i) / w, "0.0") + "," + f(100 * array.get(loS, i) / w, "0.0")
+
+// C line: candles, green %, first part flat/down %, flat/down then green (% of all)
+headC(int c) =>
+    float n = array.get(n_, c)
+    "C" + str.tostring(c) + " n" + f(n, "0") + " green" + f(100 * array.get(gr, c) / n, "0.0") + " fd" + f(100 * array.get(fd, c) / n, "0.0") + " both" + f(100 * array.get(pat, c) / n, "0.0")
+
+// D line, green candles only: first part flat/down % real,shuffled | second part bigger % real,shuffled
+headD(int c) =>
+    float w = array.get(gr, c)
+    "D" + str.tostring(c) + " fd" + f(100 * array.get(pat, c) / w, "0.0") + "," + f(100 * array.get(patS, c) / w, "0.0") + " 2nd" + f(100 * array.get(late, c) / w, "0.0") + "," + f(100 * array.get(lateS, c) / w, "0.0")
+
+var string[] out = array.new_string()
+if time >= emitFrom * 1000. and array.size(out) == 0
+    for c = 0 to CONDS - 1
+        array.push(out, headC(c))
+        array.push(out, headD(c))
+    for g = 0 to G - 1
+        array.push(out, rowB(1, g))
+    for c = 0 to 2
+        for g = 0 to G - 1
+            array.push(out, rowA(c, g))
+
+var int e = 0
+if e < array.size(out)
+    if strategy.position_size == 0
+        strategy.entry("L", strategy.long, comment=array.get(out, e))
+    else
+        strategy.close_all()
+        e += 1
