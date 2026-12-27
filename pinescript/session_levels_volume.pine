@@ -1,0 +1,261 @@
+//@version=6
+// Session Levels and Volume: for index futures (MNQ, NQ, MES, ES) on charts of 30 minutes or less.
+// Opening range, overnight high/low, session opens, prior week high/low, wickless candles,
+// an estimated volume profile and volume bubbles. Each part has its own switch.
+// All times are New York time. The trading day starts at 18:00, regular hours are 09:30 to 16:00.
+// Limits:
+// - Volume bubbles mark candles with unusually high total volume. They do not show single large trades.
+// - The volume profile spreads each candle's volume evenly over its high-low range, so it is an estimate.
+indicator("Session Levels and Volume", overlay=true, max_lines_count=500, max_labels_count=500, max_boxes_count=300)
+
+gOR = "Opening range"
+showOR = input.bool(true, "Show", group=gOR)
+orMin  = input.int(15, "Length (minutes from 09:30)", minval=1, maxval=120, group=gOR)
+orCol  = input.color(color.yellow, "Color", group=gOR)
+gON = "Overnight high and low (18:00 to 09:30)"
+showON = input.bool(true, "Show", group=gON)
+onLive = input.bool(false, "Also draw while the night session is forming", group=gON)
+onCol  = input.color(color.orange, "Color", group=gON)
+gOP = "Session opens"
+showEth = input.bool(true, "Overnight open (18:00)", group=gOP)
+ethCol  = input.color(color.aqua, "Color", group=gOP)
+showRth = input.bool(true, "Regular open (09:30)", group=gOP)
+rthCol  = input.color(color.fuchsia, "Color", group=gOP)
+gPW = "Prior week high and low"
+showPW = input.bool(true, "Show", group=gPW)
+pwCol  = input.color(color.gray, "Color", group=gPW)
+gWK = "Wickless candles"
+showWK  = input.bool(true, "Show", group=gWK)
+wkMode  = input.string("At the open", "No wick", options=["At the open", "At the close", "At either end", "At both ends"], group=gWK, tooltip="At the open: an up candle that never traded below its open, or a down candle that never traded above its open.")
+wkTicks = input.int(0, "Largest wick still allowed (ticks)", minval=0, group=gWK)
+wkBody  = input.float(0.5, "Smallest body (times average range)", minval=0, step=0.1, group=gWK)
+gVP = "Volume profile (estimate)"
+showVP = input.bool(true, "Show", group=gVP)
+vpFrom = input.string("Whole day from 18:00", "Period", options=["Whole day from 18:00", "Regular hours from 09:30"], group=gVP)
+vpRows = input.int(60, "Rows", minval=10, maxval=150, group=gVP)
+vpWide = input.int(40, "Width (candles)", minval=5, maxval=200, group=gVP)
+vaPct  = input.float(70, "Value area (%)", minval=10, maxval=100, group=gVP)
+vpCol  = input.color(color.new(color.blue, 60), "Color", group=gVP)
+gVB = "Volume bubbles (candle volume, not single trades)"
+showVB = input.bool(true, "Show", group=gVB)
+vbMult = input.float(2.5, "Volume at least (times average)", minval=1, step=0.1, group=gVB)
+vbLen  = input.int(20, "Average over (candles)", minval=2, group=gVB)
+vbUp   = input.color(color.teal, "Candle closed up", group=gVB)
+vbDn   = input.color(color.purple, "Candle closed down", group=gVB)
+gD = "Display"
+lastOnly = input.bool(true, "Levels for the latest day only", group=gD)
+showTags = input.bool(true, "Names at the right", group=gD)
+
+barMin = timeframe.in_seconds() / 60
+if not timeframe.isintraday or barMin > 30
+    runtime.error("Use a chart of 30 minutes or less.")
+if showOR and orMin % barMin != 0
+    runtime.error("The opening range length must divide evenly by the chart's minutes.")
+
+// ---- Session clock ----
+NY = "America/New_York"
+dayKey(int t) =>
+    int s = t + 6 * 3600000 // moves 18:00 to midnight, so the evening belongs to the next day
+    year(s, NY) * 10000 + month(s, NY) * 100 + dayofmonth(s, NY)
+m      = hour(time, NY) * 60 + minute(time, NY)
+key    = dayKey(time)
+newDay = na(key[1]) or key != key[1]
+night  = m >= 1080 or m < 570
+rth    = m >= 570 and m < 960
+drawOk = not lastOnly or key == dayKey(last_bar_time)
+
+// ---- Levels ----
+var float ethO = na
+var float rthO = na
+var float onH = na
+var float onL = na
+var float orH = na
+var float orL = na
+if newDay
+    ethO := m >= 1080 ? open : na
+    rthO := na
+    onH := na
+    onL := na
+    orH := na
+    orL := na
+if night
+    onH := math.max(nz(onH, high), high)
+    onL := math.min(nz(onL, low), low)
+if rth and na(rthO)
+    rthO := open
+if m >= 570 and m < 570 + orMin
+    orH := math.max(nz(orH, high), high)
+    orL := math.min(nz(orL, low), low)
+// Last week's completed candle, so the value never changes during the week.
+[pwH, pwL] = request.security(syminfo.tickerid, "1W", [high[1], low[1]], lookahead=barmerge.lookahead_on)
+
+orOk  = showOR and drawOk and m >= 570 + orMin and m < 1080
+onOk  = showON and drawOk and ((m >= 570 and m < 1080) or (onLive and not newDay))
+ethOk = showEth and drawOk and not newDay
+rthOk = showRth and drawOk and m >= 570 and m < 1080
+pwOk  = showPW and drawOk and not newDay
+
+plot(orOk ? orH : na, "Opening range high", orCol, 2, plot.style_linebr)
+plot(orOk ? orL : na, "Opening range low", orCol, 2, plot.style_linebr)
+plot(onOk ? onH : na, "Overnight high", onCol, 1, plot.style_linebr)
+plot(onOk ? onL : na, "Overnight low", onCol, 1, plot.style_linebr)
+plot(ethOk ? ethO : na, "Overnight open", ethCol, 1, plot.style_linebr)
+plot(rthOk ? rthO : na, "Regular open", rthCol, 1, plot.style_linebr)
+plot(pwOk ? pwH : na, "Prior week high", pwCol, 2, plot.style_linebr)
+plot(pwOk ? pwL : na, "Prior week low", pwCol, 2, plot.style_linebr)
+
+// ---- Wickless candles (marked after the candle closes) ----
+atr    = ta.atr(14)
+up     = close > open
+dn     = close < open
+wOpen  = up ? open - low : high - open
+wClose = up ? high - close : close - low
+lim    = (wkTicks + 0.5) * syminfo.mintick
+noOpen  = wOpen < lim
+noClose = wClose < lim
+wkHit = wkMode == "At the open" ? noOpen : wkMode == "At the close" ? noClose : wkMode == "At either end" ? noOpen or noClose : noOpen and noClose
+wk = showWK and barstate.isconfirmed and (up or dn) and math.abs(close - open) >= wkBody * atr and wkHit
+plotshape(wk and up, "Wickless up candle", shape.diamond, location.belowbar, color.lime, size=size.tiny)
+plotshape(wk and dn, "Wickless down candle", shape.diamond, location.abovebar, color.red, size=size.tiny)
+
+// ---- Volume bubbles (drawn after the candle closes) ----
+avgVol = ta.sma(volume, vbLen)[1]
+ratio  = avgVol > 0 ? volume / avgVol : 0
+vb     = showVB and barstate.isconfirmed and ratio >= vbMult
+vbTier = not vb ? 0 : ratio >= vbMult * 3 ? 4 : ratio >= vbMult * 2 ? 3 : ratio >= vbMult * 1.5 ? 2 : 1
+vbCol  = close >= open ? vbUp : vbDn
+bubble = color.new(vbCol, 55)
+plotshape(vbTier == 1 ? hlc3 : na, "Bubble, small", shape.circle, location.absolute, bubble, size=size.small)
+plotshape(vbTier == 2 ? hlc3 : na, "Bubble, medium", shape.circle, location.absolute, bubble, size=size.normal)
+plotshape(vbTier == 3 ? hlc3 : na, "Bubble, large", shape.circle, location.absolute, bubble, size=size.large)
+plotshape(vbTier == 4 ? hlc3 : na, "Bubble, very large", shape.circle, location.absolute, bubble, size=size.huge)
+if vb
+    line.new(bar_index, hlc3, bar_index + math.min(30, math.round(ratio * 3)), hlc3, color=bubble, width=4)
+    label.new(bar_index, hlc3, str.tostring(volume, format.volume), style=label.style_label_center, color=color.new(color.black, 100), textcolor=chart.fg_color, size=size.small)
+
+// ---- Volume profile and names, redrawn once per closed candle ----
+var float[] bH = array.new_float()
+var float[] bL = array.new_float()
+var float[] bV = array.new_float()
+var int vpStart = na
+vpDay = vpFrom == "Whole day from 18:00"
+vpNew = vpDay ? newDay : rth and (newDay or not rth[1])
+if vpNew
+    array.clear(bH)
+    array.clear(bL)
+    array.clear(bV)
+    vpStart := bar_index
+if (vpDay or rth) and not na(vpStart) and volume > 0
+    array.push(bH, high)
+    array.push(bL, low)
+    array.push(bV, volume)
+
+var box[]   vpBoxes = array.new_box()
+var line[]  vpLines = array.new_line()
+var label[] tags = array.new_label()
+var float poc = na
+var float vah = na
+var float val = na
+var float[]  tagP = array.new_float()
+var string[] tagT = array.new_string()
+var color[]  tagC = array.new_color()
+
+// Names of levels that sit almost on top of each other share one label.
+addTag(bool ok, float p, string t, color c) =>
+    if ok and not na(p)
+        int at = -1
+        if array.size(tagP) > 0
+            for i = 0 to array.size(tagP) - 1
+                if math.abs(array.get(tagP, i) - p) < 0.3 * atr
+                    at := i
+        if at >= 0
+            array.set(tagT, at, array.get(tagT, at) + " / " + t)
+        else
+            array.push(tagP, p)
+            array.push(tagT, t)
+            array.push(tagC, c)
+
+redraw = barstate.islastconfirmedhistory or (barstate.isrealtime and barstate.isconfirmed)
+if redraw
+    for b in vpBoxes
+        box.delete(b)
+    array.clear(vpBoxes)
+    for l in vpLines
+        line.delete(l)
+    array.clear(vpLines)
+    for t in tags
+        label.delete(t)
+    array.clear(tags)
+    array.clear(tagP)
+    array.clear(tagT)
+    array.clear(tagC)
+    poc := na
+    vah := na
+    val := na
+    if showVP and array.size(bV) > 0
+        float lo = array.min(bL)
+        float hi = array.max(bH)
+        float step = math.max(1, math.ceil((hi - lo) / vpRows / syminfo.mintick)) * syminfo.mintick
+        int n = math.max(1, int(math.ceil((hi - lo) / step - 0.000001)))
+        float[] rows = array.new_float(n, 0.)
+        for i = 0 to array.size(bV) - 1
+            float h = array.get(bH, i)
+            float l = array.get(bL, i)
+            float v = array.get(bV, i)
+            int a = math.min(n - 1, int((l - lo) / step))
+            int z = math.min(n - 1, int((h - lo) / step))
+            if h <= l or a == z
+                array.set(rows, a, array.get(rows, a) + v)
+            else
+                for r = a to z
+                    float part = math.min(h, lo + (r + 1) * step) - math.max(l, lo + r * step)
+                    array.set(rows, r, array.get(rows, r) + v * math.max(0, part) / (h - l))
+        float top = array.max(rows)
+        int p = array.indexof(rows, top)
+        // Value area: grow from the busiest row toward the busier neighbor.
+        float want = array.sum(rows) * vaPct / 100
+        float got = top
+        int dnI = p
+        int upI = p
+        while got < want and (dnI > 0 or upI < n - 1)
+            float below = dnI > 0 ? array.get(rows, dnI - 1) : -1
+            float above = upI < n - 1 ? array.get(rows, upI + 1) : -1
+            if above >= below
+                upI += 1
+                got += above
+            else
+                dnI -= 1
+                got += below
+        poc := lo + (p + 0.5) * step
+        vah := lo + (upI + 1) * step
+        val := lo + dnI * step
+        int x0 = bar_index + 30
+        for r = 0 to n - 1
+            int w = int(math.round(array.get(rows, r) / top * vpWide))
+            if w > 0
+                bool inVA = r >= dnI and r <= upI
+                color c = r == p ? color.new(color.red, 40) : inVA ? vpCol : color.new(vpCol, 82)
+                array.push(vpBoxes, box.new(x0, lo + (r + 1) * step, x0 + w, lo + r * step, border_color=color.new(color.black, 100), bgcolor=c))
+        int xs = math.max(vpStart, bar_index - 4500)
+        array.push(vpLines, line.new(xs, poc, x0, poc, color=color.new(color.red, 30)))
+        array.push(vpLines, line.new(xs, vah, x0, vah, color=color.new(vpCol, 30), style=line.style_dotted))
+        array.push(vpLines, line.new(xs, val, x0, val, color=color.new(vpCol, 30), style=line.style_dotted))
+    if showTags
+        addTag(orOk, orH, "Opening range high", orCol)
+        addTag(orOk, orL, "Opening range low", orCol)
+        addTag(onOk, onH, "Overnight high", onCol)
+        addTag(onOk, onL, "Overnight low", onCol)
+        addTag(ethOk, ethO, "18:00 open", ethCol)
+        addTag(rthOk, rthO, "09:30 open", rthCol)
+        addTag(pwOk, pwH, "Prior week high", pwCol)
+        addTag(pwOk, pwL, "Prior week low", pwCol)
+        addTag(showVP, poc, "Most volume", color.red)
+        addTag(showVP, vah, "Value area high", color.new(vpCol, 0))
+        addTag(showVP, val, "Value area low", color.new(vpCol, 0))
+        if array.size(tagP) > 0
+            for i = 0 to array.size(tagP) - 1
+                array.push(tags, label.new(bar_index + 2, array.get(tagP, i), array.get(tagT, i), style=label.style_label_left, color=color.new(color.black, 100), textcolor=array.get(tagC, i), size=size.small))
+
+plot(poc, "Profile: most volume", display=display.data_window)
+plot(vah, "Profile: value area high", display=display.data_window)
+plot(val, "Profile: value area low", display=display.data_window)
