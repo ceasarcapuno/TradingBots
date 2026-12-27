@@ -2,7 +2,9 @@
 
 Tested 2026-12-27. Research only, no orders were placed.
 
-**Result: no version was reliably profitable after costs.** The best simulated pass rate on an FTMO Futures 50K evaluation was about 1 in 5, the same as random coin-flip trades.
+**Result: no version was reliably profitable after costs.** The best simulated pass rate on an FTMO Futures 50K evaluation was about 1 in 5, close to random coin-flip trades. A search over 5,184 settings found a better-looking version, but it lost money on 2024, a year the search had not used. The script's defaults were left alone.
+
+Corrected later the same day: "exit B" trades used to block new trades for too long in the Python test. The exit B rows below are the corrected ones. The conclusion did not change.
 
 ## Rules tested
 
@@ -28,14 +30,14 @@ NQ 1-minute and 3-minute bars from Tradovate. Signals use 3-minute candles, fill
 | | 2026 | 63 | 1.3 | 25.4% | -0.289 | -9.80 | 708 | -106 | 0.43 |
 | All levels, 1-hour trend, exit A | 2025 | 192 | 4.0 | 26.6% | -0.241 | -1.87 | 742 | -70 | 0.84 |
 | | 2026 | 152 | 3.2 | 24.3% | -0.252 | -3.37 | 928 | -106 | 0.77 |
-| All levels, VWAP trend, exit B | 2025 | 179 | 3.8 | 53.1% | +0.009 | +4.00 | 281 | -96 | 1.35 |
-| | 2026 | 103 | 2.2 | 42.7% | -0.201 | -1.98 | 541 | -87 | 0.86 |
-| Pullback, exit B | 2025 | 552 | 11.6 | 51.1% | -0.008 | +0.72 | 776 | -108 | 1.04 |
-| | 2026 | 503 | 10.6 | 46.7% | -0.095 | -3.31 | 2,487 | -120 | 0.85 |
-| Levels + pullback, VWAP trend, exit B | 2025 | 617 | 13.0 | 51.9% | +0.002 | +1.61 | 755 | -115 | 1.10 |
-| | 2026 | 542 | 11.4 | 47.6% | -0.080 | -2.19 | 2,060 | -120 | 0.89 |
+| All levels, VWAP trend, exit B | 2025 | 199 | 4.2 | 51.3% | -0.031 | +3.02 | 246 | -96 | 1.28 |
+| | 2026 | 119 | 2.5 | 44.5% | -0.168 | -1.09 | 566 | -87 | 0.92 |
+| Pullback, exit B | 2025 | 637 | 13.4 | 50.5% | -0.022 | +0.36 | 1,049 | -108 | 1.02 |
+| | 2026 | 556 | 11.7 | 48.4% | -0.063 | -2.25 | 2,046 | -120 | 0.89 |
+| Levels + pullback, VWAP trend, exit B | 2025 | 719 | 15.1 | 51.2% | -0.014 | +1.04 | 995 | -115 | 1.07 |
+| | 2026 | 606 | 12.8 | 48.7% | -0.061 | -1.34 | 1,772 | -120 | 0.93 |
 
-Plain setup in 2025: longs won 20.7% of 150 trades (-0.315R), shorts 27.9% of 136 (-0.167R). Taking everything off at 1R won 44.3% of 309 trades (-0.176R).
+Plain setup in 2025: longs won 20.7% of 150 trades (-0.315R), shorts 27.9% of 136 (-0.167R). Taking everything off at 1R won 43.8% of 340 trades (-0.190R).
 
 ## Each confluence alone (plain setup, 2025)
 
@@ -61,7 +63,7 @@ The saved strategy on MNQ1!, 1-minute chart, $300 risk per trade:
 | Levels only, bar magnifier | 2025 | 210 | 50.0% | -$3,681 | $4,963 | 0.88 |
 | Levels only, bar magnifier | 2026 | 123 | 55.3% | +$1,554 | $4,125 | 1.10 |
 
-The levels-only version is sensitive to which side of a minute filled first. Counting ties as targets instead gives +5.66 points per trade in 2025 and +2.70 in 2026. The bar magnifier, which looks inside the minute, puts it at a net loss over the two years, so the generous figure should not be relied on.
+The levels-only version is sensitive to which side of a minute filled first. Counting ties as targets instead turned both years positive in the first run. The bar magnifier, which looks inside the minute, puts it at a net loss over the two years, so the generous figure should not be relied on.
 
 The script also runs on a 3-minute chart (checked December 14 to 18, 2026). Use the 1-minute chart for testing, because 3-minute bars often contain both the stop and the target.
 
@@ -76,12 +78,39 @@ Share that passed at $150 / $300 / $500 risk per trade, with the median trading 
 | Plain | 0 / 0 / 0% | | 0 / 0 / 0% | |
 | All levels, 1-hour trend | 0 / 0 / 2% | | 0 / 0 / 2% | |
 | Plain + volume spike | 0 / 0 / 2% | | 0 / 18 / 7% | - / 122 / 39 |
-| All levels, VWAP, exit B | 0 / 9 / 9% | - / 44 / 23 | 0 / 11 / 5% | - / 46 / 19 |
-| Pullback, exit B | 0 / 9 / 17% | - / 27 / 13 | 0 / 16 / 19% | - / 39 / 13 |
-| Levels + pullback, exit B | 3 / 21 / 15% | 49 / 24 / 11 | 3 / 23 / 18% | 49 / 25 / 11 |
-| Coin flips, no costs | 16 / 17 / 20% | 110 / 33 / 14 | 16 / 16 / 19% | 110 / 33 / 9 |
+| All levels, VWAP, exit B | 0 / 5 / 8% | - / 43 / 26 | 0 / 5 / 4% | - / 43 / 23 |
+| Pullback, exit B | 0 / 11 / 20% | - / 20 / 14 | 0 / 14 / 22% | - / 26 / 13 |
+| Levels + pullback, exit B | 3 / 17 / 17% | 49 / 21 / 12 | 3 / 21 / 17% | 49 / 23 / 11 |
+| Coin flips, no costs | 19 / 19 / 18% | 100 / 27 / 10 | 19 / 13 / 14% | 100 / 26 / 8 |
 
 Neighbouring start days share most of their trades, so these are rough estimates. They also include 2025, the year used to pick the versions.
+
+## The 65% win rate on the chart
+
+Default settings on MNQ1!, 1-minute chart, $300 risk per trade, run in TradingView:
+
+| Period | Trades | Win rate | Net after commission | Commission | Max drawdown |
+|---|---|---|---|---|---|
+| Bars loaded on the chart, Nov 30 to Dec 24, 2026 | 46 | 65.2% | +$3,389 (6.8%) | $242 | $780 (1.5%) |
+| 90 days, Sep 28 to Dec 24, 2026 | 151 | 55.0% | +$2,674 (5.3%) | $866 | $2,687 (5.2%) |
+
+The 65.22% comes from the four weeks a 1-minute chart loads without deep backtesting. The three months before December were worse: the account was $1,258 down in late November. An FTMO Growth account started on September 28 would have failed on November 13, because the balance had peaked at +$1,235 on October 16 and then fell more than $2,000 to -$786. A Pro account would have survived but not reached the $3,000 target.
+
+## Search for better settings
+
+`research/sweep_reclaim_optimize.py` tried 5,184 combinations of stop distance (2, 5, 10, 15 points), target (0.75, 1, 1.5, 2 times the risk), maximum stop (30, 60, 100 points), time window, entries, trend filter and daily loss limit. Only 283 made money in both 2025 and 2026. Settings needed at least 4 trades a week, and were ranked by the average of their own score and their neighbors' scores.
+
+The best group used a 15-point stop distance, a 100-point maximum stop, signals from 10:00 to 13:00 only, and one loss per day. Three settings were frozen (commit a0b5ad8) before any 2024 1-minute data was downloaded, then run once on 2024:
+
+| Setting | Trades per week | 2025 | 2026 | 2024 (not used in the search) |
+|---|---|---|---|---|
+| Main choice: VWAP trend, target 1R | 6.6 | 54.7%, +771 | 54.9%, +1,046 | 49.2%, -326 |
+| VWAP trend, target 1.5R | 5.9 | 45.5%, +1,107 | 44.2%, +935 | 42.0%, +63 |
+| 1-hour trend, target 2R | 5.6 | 40.4%, +1,125 | 37.8%, +624 | 35.3%, -178 |
+
+Figures are win rate and total points per contract after costs. At $300 risk, the main choice passed none of the FTMO evaluations started in 2024 (89% of Growth and 76% of Pro failed, the rest were unfinished at year end). The original defaults did worse in 2024: 642 trades, 45.3% wins, -2,008 points.
+
+The new settings are less bad than the defaults in all three years, but over the three years the main choice averages +0.03R per trade, which chance alone can explain (t = 1.0). It is not proven enough to change the defaults or pay for an evaluation. The 2024 3-minute data had been used earlier for a rough test of the plain setup, but not for this search.
 
 ## December 16, 2026
 
@@ -89,8 +118,8 @@ The range was 26,424.25 to 26,209.75. The first long filled at 9:54 at 26,209.75
 
 ## Limits
 
-- Two years of data and several versions tried, so a small edge could be missed and a good year could be luck.
+- Three years of data and several versions tried, so a small edge could be missed and a good year could be luck.
 - News days were not separated, and half days were left out.
 - Real fills on fast sweeps can be worse than 1 tick.
 
-Rerun: `python research/sweep_reclaim_backtest.py DATA_DIR --check`. The market data is not in the repository.
+Rerun: `python research/sweep_reclaim_backtest.py DATA_DIR --check` and `python research/sweep_reclaim_optimize.py DATA_DIR [--verify 2024]`. The market data is not in the repository.

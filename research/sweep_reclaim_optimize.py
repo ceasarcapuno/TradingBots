@@ -42,11 +42,11 @@ def replay_multiple(b, s, at, entry, risk, target, lows, market):
                 continue
         if s * (worst - stop) <= 0:
             px = o[i] if not fresh and s * (o[i] - stop) < 0 else stop
-            return fill_at, m[i], "stop", False, s * (px - px_in) - sr.SLIP
+            return fill_at, m[i], m[i], "stop", False, s * (px - px_in) - sr.SLIP
         if not fresh and s * (best - goal) >= sr.TICK:
-            return fill_at, m[i], "target", False, s * (goal - px_in)
+            return fill_at, m[i], m[i], "target", False, s * (goal - px_in)
         if m[i] >= sr.FLAT:
-            return fill_at, m[i], "time", False, s * (c[i] - px_in) - sr.SLIP
+            return fill_at, m[i], m[i], "time", False, s * (c[i] - px_in) - sr.SLIP
     return None
 
 

@@ -65,10 +65,13 @@ def add_trend_columns(nq):
 
 
 def replay(b, s, at, entry, risk, target, lows, market):
-    """Play one trade on 1-minute bars b. Ties inside a bar go to the stop."""
+    """Play one trade on 1-minute bars b. Ties inside a bar go to the stop.
+
+    Returns fill time, end time, time of the first exit, last exit type, whether 1R was reached, and the rest's points.
+    """
     m, o, h, l, c = b
     stop, t1 = entry - s * risk, entry + s * risk
-    filled, half, be, i1 = market, False, False, None
+    filled, half, be, i1, first = market, False, False, None, None
     fill_at = at + 2 if market else None
     if market:
         entry_px = entry + s * SLIP
@@ -87,13 +90,13 @@ def replay(b, s, at, entry, risk, target, lows, market):
                 continue
         if s * (worst - stop) <= 0:
             px = o[i] if not fresh and s * (o[i] - stop) < 0 else stop
-            return fill_at, m[i], "stop", half, s * (px - entry_px) - SLIP
+            return fill_at, m[i], first or m[i], "stop", half, s * (px - entry_px) - SLIP
         if not half and not fresh and s * (best - t1) >= TICK:
-            half, i1 = True, m[i] // 3
+            half, i1, first = True, m[i] // 3, m[i]
         if half and s * (best - target) >= TICK:
-            return fill_at, m[i], "target", half, s * (target - entry_px)
+            return fill_at, m[i], first or m[i], "target", half, s * (target - entry_px)
         if m[i] >= FLAT:
-            return fill_at, m[i], "time", half, s * (c[i] - entry_px) - SLIP
+            return fill_at, m[i], first or m[i], "time", half, s * (c[i] - entry_px) - SLIP
         # Break-even: a 3-minute swing beyond entry that forms after the first exit.
         if half and not be and m[i] % 3 == 2 and m[i] // 3 - 1 > i1:
             k = m[i] // 3
@@ -145,9 +148,9 @@ def day_signals(day, g, b, prev, trend, es):
             f["prior_day_level"] = s * (pd_level - ext) > 0 and s * (c[i] - pd_level) > 0
         if es is not None and kind == "preopen" and m[i] in es[2]:
             f["es_divergence"] = es[3][m[i]] >= es[1] if s > 0 else es[2][m[i]] <= es[0]
-        fill, end, how, half, rest = r
+        fill, end, end_1r, how, half, rest = r
         first = risk - (SLIP if market else 0) if half else rest
-        out.append(dict(day=day, kind=kind, side=s, at=m[i], fill=fill, end=end, exit=how, hit1=half,
+        out.append(dict(day=day, kind=kind, side=s, at=m[i], fill=fill, end=end, end_1R=end_1r, exit=how, hit1=half,
                         entry=entry, risk=risk, pts=(first + rest) / 2 - COMMISSION,
                         pts_1R=first - COMMISSION, **f))
 
@@ -223,7 +226,7 @@ def sequence(t, col="pts", max_losses=MAX_LOSSES):
         if r.at + 2 < busy or losses >= max_losses:
             continue
         keep.append(r.Index)
-        busy = r.end
+        busy = r.end_1R if col == "pts_1R" else r.end
         losses += getattr(r, col) < 0
     return t.loc[keep]
 
@@ -363,6 +366,8 @@ def main():
     ap.add_argument("--check", action="store_true", help="also check the picked versions on the held-back year")
     a = ap.parse_args()
     t, days = build(a.data_dir)
+    days = days[days.year >= CHOOSE]
+    t = t[t.day.dt.year >= CHOOSE]
     report(t[t.day.dt.year == CHOOSE], days[days.year == CHOOSE], str(CHOOSE))
     if a.check:
         check(t, days)
